@@ -14,7 +14,9 @@ import {
   VolumeX,
   Trash2,
   RotateCcw,
+  FileSpreadsheet,
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import PinLock from './components/PinLock';
 import { GROUPS, generateSampleStudents } from './data/sampleStudents';
 import {
@@ -272,12 +274,20 @@ export default function App() {
     setShowAddModal(false);
   };
 
-  const handleBulkCsvImport = () => {
-    const lines = csvText
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    if (!lines.length) return;
+  const importRows = (rows) => {
+    const headerKeywords = new Set(['이름', '학생명', '성명', 'name', '학생이름']);
+    const cleaned = rows
+      .map((r) => [
+        String(r[0] ?? '').trim(),
+        String(r[1] ?? '').trim(),
+        String(r[2] ?? '').trim(),
+      ])
+      .filter(([name]) => name && !headerKeywords.has(name.toLowerCase()));
+
+    if (!cleaned.length) {
+      window.alert('등록할 학생 정보가 없습니다. (이름 열을 확인해 주세요)');
+      return;
+    }
 
     const existingKeys = new Set(
       appState.students.map((s) => `${s.name.trim().toLowerCase()}|${s.group}`)
@@ -287,9 +297,7 @@ export default function App() {
     const imported = [];
     let skippedDupCount = 0;
 
-    for (const line of lines) {
-      const [rawName, rawGroup, rawMin] = line.split(/[,\t]/).map((v) => v?.trim());
-      if (!rawName) continue;
+    for (const [rawName, rawGroup, rawMin] of cleaned) {
       const group = GROUPS.includes(rawGroup) ? rawGroup : rawGroup || '초등저';
       const key = `${rawName.toLowerCase()}|${group}`;
 
@@ -321,10 +329,68 @@ export default function App() {
       window.alert(`모두 이미 등록된 학생입니다. (중복 ${skippedDupCount}명 제외)`);
     } else if (skippedDupCount > 0) {
       window.alert(
-        `총 ${lines.length}명 중 ${imported.length}명 추가 완료!\n(중복 ${skippedDupCount}명은 자동으로 제외되었습니다)`
+        `총 ${cleaned.length}명 중 ${imported.length}명 추가 완료!\n(중복 ${skippedDupCount}명은 자동으로 제외되었습니다)`
       );
     } else {
       window.alert(`${imported.length}명 일괄 등록 완료!`);
+    }
+  };
+
+  const handleBulkCsvImport = () => {
+    const lines = csvText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (!lines.length) return;
+    const rows = lines.map((line) => line.split(/[,\t]/));
+    importRows(rows);
+  };
+
+  const handleDownloadExcelTemplate = () => {
+    const templateData = [
+      ['이름', '반', '수업시간'],
+      ['김서연', '초등저', 50],
+      ['박도윤', '유치부', 50],
+      ['이하준', '초등고', 60],
+    ];
+    const ws = XLSX.utils.aoa_to_sheet(templateData);
+    ws['!cols'] = [{ wch: 16 }, { wch: 12 }, { wch: 12 }];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, '학생명단');
+    XLSX.writeFile(wb, '리더스아트_학생등록_양식.xlsx');
+  };
+
+  const handleExcelFileUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      const isCsv = file.name.toLowerCase().endsWith('.csv');
+      if (isCsv) {
+        let text = '';
+        try {
+          text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+        } catch {
+          text = new TextDecoder('euc-kr').decode(buf);
+        }
+        const rows = text
+          .replace(/^\uFEFF/, '')
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .map((l) => l.split(/[,\t]/));
+        importRows(rows);
+      } else {
+        const wb = XLSX.read(buf, { type: 'array' });
+        const sheetName = wb.SheetNames[0];
+        const sheet = wb.Sheets[sheetName];
+        const rows = XLSX.utils.sheet_to_json(sheet, { header: 1 });
+        importRows(rows);
+      }
+    } catch (err) {
+      window.alert(`파일을 읽는 중 오류가 발생했습니다: ${err?.message || '알 수 없는 오류'}`);
+    } finally {
+      e.target.value = '';
     }
   };
 
@@ -879,36 +945,69 @@ export default function App() {
         </div>
       )}
 
-      {/* CSV Bulk Import Modal */}
+      {/* Excel / CSV Bulk Import Modal */}
       {showCsvModal && (
         <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
           <div className="bg-white border border-slate-200 rounded-2xl p-5 w-full max-w-md space-y-4 shadow-lg">
-            <h3 className="text-base font-bold text-slate-900">학생 일괄 등록 (복사/붙여넣기)</h3>
-            <p className="text-xs text-slate-500 leading-relaxed">
-              엑셀에서 <code className="bg-slate-100 px-1 rounded">이름, 반, 수업시간(분)</code>{' '}
-              형식으로 복사해서 붙여넣으세요. (전화번호 등 개인정보는 제외)
-            </p>
-            <textarea
-              rows={6}
-              value={csvText}
-              onChange={(e) => setCsvText(e.target.value)}
-              placeholder={'김서연, 초등저, 50\n박도윤, 유치부, 50\n이하준, 초등고, 60'}
-              className="w-full p-3 text-xs font-mono rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            />
+            <h3 className="text-base font-bold text-slate-900">학생 일괄 등록 (엑셀 / 복사·붙여넣기)</h3>
+
+            {/* Option 1: Excel / CSV File Upload */}
+            <div className="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200 space-y-2.5">
+              <div className="text-xs font-bold text-indigo-900 flex items-center gap-1.5">
+                <FileSpreadsheet className="w-4 h-4 text-indigo-600" />
+                방법 1. 엑셀 파일로 한 번에 올리기 (추천)
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                양식 파일(<code>이름, 반, 수업시간</code>)을 받아 채운 뒤 올려주세요. (<code>.xlsx</code>, <code>.xls</code>, <code>.csv</code> 모두 지원)
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadExcelTemplate}
+                  className="inline-flex items-center gap-1.5 text-xs px-3 py-2 rounded-lg bg-white border border-indigo-200 text-indigo-700 font-medium hover:bg-indigo-50 transition"
+                >
+                  <Download className="w-3.5 h-3.5" /> 엑셀 양식 다운로드 (.xlsx)
+                </button>
+                <label className="inline-flex items-center gap-1.5 text-xs px-3 py-2 rounded-lg bg-indigo-600 text-white font-medium hover:bg-indigo-700 transition cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" /> 엑셀/CSV 파일 선택
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    onChange={handleExcelFileUpload}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {/* Option 2: Copy & Paste */}
+            <div className="space-y-2">
+              <div className="text-xs font-bold text-slate-700">
+                방법 2. 또는 엑셀에서 복사/붙여넣기
+              </div>
+              <textarea
+                rows={5}
+                value={csvText}
+                onChange={(e) => setCsvText(e.target.value)}
+                placeholder={'김서연, 초등저, 50\n박도윤, 유치부, 50\n이하준, 초등고, 60'}
+                className="w-full p-3 text-xs font-mono rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setShowCsvModal(false)}
                 className="text-xs px-3.5 py-2 rounded-lg border border-slate-200 hover:bg-slate-50"
               >
-                취소
+                닫기
               </button>
               <button
                 type="button"
                 onClick={handleBulkCsvImport}
                 className="text-xs px-4 py-2 rounded-lg bg-indigo-600 text-white font-medium hover:bg-indigo-700"
               >
-                일괄 추가하기
+                붙여넣기 추가
               </button>
             </div>
           </div>
